@@ -133,6 +133,82 @@ class AuthTest extends TestCase
         $this->assertGuest();
     }
 
+
+    public function test_login_is_throttled_after_three_failed_attempts(): void
+    {
+        User::factory()->create([
+            'email' => 'pengguna@example.com',
+            'phone' => '081234567890',
+            'password' => bcrypt('password123'),
+            'role' => 'user',
+        ]);
+
+        // Melakukan 3 percobaan login dengan password salah.
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $this->post('/login', [
+                'login' => 'pengguna@example.com',
+                'password' => 'password-salah',
+            ])->assertSessionHasErrors('login');
+        }
+
+        // Percobaan keempat harus ditolak,
+        // meskipun password yang digunakan sudah benar.
+        $response = $this->post('/login', [
+            'login' => 'pengguna@example.com',
+            'password' => 'password123',
+        ]);
+
+        $response->assertSessionHasErrors('login');
+
+        $this->assertGuest();
+    }
+
+
+    public function test_successful_login_clears_failed_login_attempts(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'pengguna@example.com',
+            'phone' => '081234567890',
+            'password' => bcrypt('password123'),
+            'role' => 'user',
+        ]);
+
+        // Dua kali login gagal.
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->post('/login', [
+                'login' => 'pengguna@example.com',
+                'password' => 'password-salah',
+            ])->assertSessionHasErrors('login');
+        }
+
+        // Login berhasil harus menghapus hitungan kegagalan.
+        $this->post('/login', [
+            'login' => 'pengguna@example.com',
+            'password' => 'password123',
+        ])->assertRedirect('/schedules');
+
+        $this->assertAuthenticatedAs($user);
+
+        // Setelah hitungan dihapus, 3 percobaan gagal
+        // berikutnya masih dapat dilakukan.
+        auth()->logout();
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $this->post('/login', [
+                'login' => 'pengguna@example.com',
+                'password' => 'password-salah',
+            ])->assertSessionHasErrors('login');
+        }
+
+        // Percobaan keempat harus diblokir.
+        $this->post('/login', [
+            'login' => 'pengguna@example.com',
+            'password' => 'password123',
+        ])->assertSessionHasErrors('login');
+
+        $this->assertGuest();
+    }
+    
     // KF-01.8: Pengguna dapat logout.
     public function test_authenticated_user_can_logout(): void
     {
