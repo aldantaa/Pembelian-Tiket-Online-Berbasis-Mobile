@@ -84,6 +84,7 @@ class BookingController extends Controller
             // kunci baris kursi agar dua orang tidak bisa memesan kursi yang sama
             $seats = Seat::where('schedule_id', $schedule->id)
                 ->whereIn('seat_number', $seatNumbers)
+                ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
 

@@ -229,6 +229,71 @@ class AdminUserTransactionTest extends TestCase
             ->assertViewIs('admin.transactions');
     }
 
+
+    public function test_admin_transaction_list_does_not_duplicate_multiple_seats(): void
+    {
+        $admin = $this->createAdmin();
+        $user = User::factory()->create();
+
+        $scheduleId = DB::table('schedules')->insertGetId([
+            'nama_bus' => 'Bus Test',
+            'kota_asal' => 'Madiun',
+            'kota_tujuan' => 'Surabaya',
+            'waktu_keberangkatan' => now()->addDay(),
+            'waktu_tiba' => now()->addDay()->addHours(3),
+            'harga' => 75000,
+            'kapasitas' => 40,
+            'kursi_tersedia' => 38,
+            'status' => 'scheduled',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        foreach (['A1', 'A2'] as $seatNumber) {
+            $seatId = DB::table('seats')->insertGetId([
+                'schedule_id' => $scheduleId,
+                'seat_number' => $seatNumber,
+                'is_booked' => true,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            DB::table('bookings')->insert([
+                'booking_code' => 'BOOKMULTIADMIN01',
+                'user_id' => $user->id,
+                'schedule_id' => $scheduleId,
+                'seat_id' => $seatId,
+                'price' => 75000,
+                'status' => 'paid',
+                'expires_at' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        DB::table('payments')->insert([
+            'booking_code' => 'BOOKMULTIADMIN01',
+            'user_id' => $user->id,
+            'method' => 'transfer_bank',
+            'amount' => 150000,
+            'status' => 'success',
+            'reference' => 'REF-MULTIADMIN01',
+            'paid_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.transactions'))
+            ->assertOk()
+            ->assertViewHas('transactions', function ($transactions) {
+                return $transactions->total() === 1
+                    && $transactions->first()->booking_code === 'BOOKMULTIADMIN01'
+                    && $transactions->first()->booking_status === 'paid';
+            });
+    }
+
+
     public function test_regular_user_cannot_access_admin_users(): void
     {
         $user = User::factory()->create([

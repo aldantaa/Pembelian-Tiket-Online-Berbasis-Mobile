@@ -143,19 +143,40 @@ class UserTransactionController extends Controller
             ->with('success', 'Pengguna berhasil dihapus.');
     }
 
-    /**
-     * KF-08: Daftar transaksi.
-     */
+
+/**
+ * KF-08: Daftar transaksi.
+ */
     public function transactions()
     {
-        $transactions = DB::table('payments')
-            ->leftJoin(
-                'bookings',
-                'payments.booking_code',
-                '=',
-                'bookings.booking_code'
+        // Satu kode booking dapat memiliki beberapa kursi.
+        // Kelompokkan status booking agar satu pembayaran
+        // hanya menghasilkan satu baris transaksi.
+        $bookingStatuses = DB::table('bookings')
+            ->select(
+                'booking_code',
+                DB::raw('MAX(status) as booking_status')
             )
-            ->leftJoin('users', 'payments.user_id', '=', 'users.id')
+            ->groupBy('booking_code');
+
+        $transactions = DB::table('payments')
+            ->leftJoinSub(
+                $bookingStatuses,
+                'booking_statuses',
+                function ($join) {
+                    $join->on(
+                        'payments.booking_code',
+                        '=',
+                        'booking_statuses.booking_code'
+                    );
+                }
+            )
+            ->leftJoin(
+                'users',
+                'payments.user_id',
+                '=',
+                'users.id'
+            )
             ->select(
                 'payments.id',
                 'payments.booking_code',
@@ -167,7 +188,7 @@ class UserTransactionController extends Controller
                 'payments.reference',
                 'payments.paid_at',
                 'payments.created_at',
-                'bookings.status as booking_status'
+                'booking_statuses.booking_status'
             )
             ->orderByDesc('payments.created_at')
             ->paginate(10);
@@ -175,110 +196,77 @@ class UserTransactionController extends Controller
         return view('admin.transactions', compact('transactions'));
     }
 
-    /**
-     * KF-08: Perbarui status transaksi.
-     */
-    public function updateTransaction(Request $request, int $id)
-    {
-        $validated = $request->validate([
-            'status' => [
-                'required',
-                Rule::in(['pending', 'paid', 'failed', 'expired']),
-            ],
-        ]);
+public function export()
+{
+    // Satu booking_code diasumsikan hanya memiliki satu jadwal.
+    // MIN(schedule_id) memastikan hasil tetap satu baris
+    // untuk setiap kode booking.
+    $bookingGroups = DB::table('bookings')
+        ->select(
+            'booking_code',
+            DB::raw('MIN(schedule_id) as schedule_id')
+        )
+        ->groupBy('booking_code');
 
-        $payment = DB::table('payments')->find($id);
+    $payments = DB::table('payments')
+        ->joinSub(
+            $bookingGroups,
+            'booking_groups',
+            function ($join) {
+                $join->on(
+                    'payments.booking_code',
+                    '=',
+                    'booking_groups.booking_code'
+                );
+            }
+        )
+        ->join(
+            'schedules',
+            'booking_groups.schedule_id',
+            '=',
+            'schedules.id'
+        )
+        ->where('payments.status', 'success')
+        ->select(
+            'payments.booking_code',
+            'payments.amount',
+            'payments.paid_at',
+            'schedules.kota_asal',
+            'schedules.kota_tujuan'
+        )
+        ->orderByDesc('payments.paid_at')
+        ->get();
 
-        abort_if(!$payment, 404, 'Transaksi tidak ditemukan.');
+    $filename = 'laporan-pendapatan-' . now()->format('Ymd-His') . '.csv';
 
-        // Pembayaran yang sudah berhasil tidak boleh diubah
-        // secara manual menjadi status lain melalui fitur ini.
-        if (
-            $payment->status === 'paid' &&
-            $validated['status'] !== 'paid'
-        ) {
-            return back()->with(
-                'error',
-                'Transaksi yang sudah dibayar tidak dapat dibatalkan melalui halaman ini.'
-            );
+    return response()->streamDownload(function () use ($payments) {
+        $output = fopen('php://output', 'w');
+
+        // BOM agar karakter UTF-8 terbaca dengan baik di Excel.
+        fwrite($output, "\xEF\xBB\xBF");
+
+        fputcsv($output, [
+            'Kode Booking',
+            'Asal',
+            'Tujuan',
+            'Jumlah Pembayaran',
+            'Tanggal Pembayaran',
+        ], ';');
+
+        foreach ($payments as $payment) {
+            fputcsv($output, [
+                $payment->booking_code,
+                $payment->kota_asal,
+                $payment->kota_tujuan,
+                $payment->amount,
+                $payment->paid_at,
+            ], ';');
         }
 
-        DB::transaction(function () use ($payment, $validated) {
-            $status = $validated['status'];
+        fclose($output);
+    }, $filename, [
+        'Content-Type' => 'text/csv; charset=UTF-8',
+    ]);
+}
 
-            DB::table('payments')
-                ->where('id', $payment->id)
-                ->update([
-                    'status' => $status,
-                    'paid_at' => $status === 'paid'
-                        ? ($payment->paid_at ?? now())
-                        : null,
-                    'updated_at' => now(),
-                ]);
-
-            // Jangan mengubah status booking menjadi paid
-            // tanpa proses pembayaran yang sah.
-            if ($status !== 'paid') {
-                DB::table('bookings')
-                    ->where('booking_code', $payment->booking_code)
-                    ->where('status', '!=', 'paid')
-                    ->update([
-                        'status' => $status,
-                        'updated_at' => now(),
-                    ]);
-            }
-        });
-
-        return redirect()
-            ->route('admin.transactions')
-            ->with('success', 'Status transaksi berhasil diperbarui.');
-    }
-
-    public function export()
-    {
-        $payments = \Illuminate\Support\Facades\DB::table('payments')
-            ->join('bookings', 'payments.booking_code', '=', 'bookings.booking_code')
-            ->join('schedules', 'bookings.schedule_id', '=', 'schedules.id')
-            ->where('payments.status', 'success')
-            ->select(
-                'payments.booking_code',
-                'payments.amount',
-                'payments.paid_at',
-                'schedules.kota_asal',
-                'schedules.kota_tujuan'
-            )
-            ->orderByDesc('payments.paid_at')
-            ->get();
-
-        $filename = 'laporan-pendapatan-' . now()->format('Ymd-His') . '.csv';
-
-        return response()->streamDownload(function () use ($payments) {
-            $output = fopen('php://output', 'w');
-
-            // BOM agar karakter UTF-8 terbaca dengan baik di Excel.
-            fwrite($output, "\xEF\xBB\xBF");
-
-            fputcsv($output, [
-                'Kode Booking',
-                'Asal',
-                'Tujuan',
-                'Jumlah Pembayaran',
-                'Tanggal Pembayaran',
-            ], ';');
-
-            foreach ($payments as $payment) {
-                fputcsv($output, [
-                    $payment->booking_code,
-                    $payment->kota_asal,
-                    $payment->kota_tujuan,
-                    $payment->amount,
-                    $payment->paid_at,
-                ], ';');
-            }
-
-            fclose($output);
-        }, $filename, [
-            'Content-Type' => 'text/csv; charset=UTF-8',
-        ]);
-    }
 }

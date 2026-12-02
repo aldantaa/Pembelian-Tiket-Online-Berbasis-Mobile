@@ -206,4 +206,320 @@ class PaymentTest extends TestCase
             'is_booked' => false,
         ]);
     }
+
+
+    public function test_callback_rejects_wrong_payment_amount(): void
+    {
+        config(['services.payment.callback_token' => 'secret-test-token']);
+
+        $data = $this->createBooking();
+
+        Payment::create([
+            'booking_code' => 'BKTEST001',
+            'user_id' => $data['user']->id,
+            'method' => 'qris',
+            'amount' => 75000,
+            'status' => 'pending',
+            'reference' => 'CALLBACK_WRONG_AMOUNT',
+        ]);
+
+        $response = $this->postJson(route('payment.callback'), [
+            'reference' => 'CALLBACK_WRONG_AMOUNT',
+            'status' => 'success',
+            'amount' => 10000,
+        ], [
+            'X-Callback-Token' => 'secret-test-token',
+        ]);
+
+        $response->assertStatus(422);
+
+        $this->assertDatabaseHas('payments', [
+            'reference' => 'CALLBACK_WRONG_AMOUNT',
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseCount('tickets', 0);
+    }
+
+
+    public function test_callback_rejects_invalid_token(): void
+    {
+        config(['services.payment.callback_token' => 'secret-test-token']);
+
+        $response = $this->postJson(route('payment.callback'), [
+            'reference' => 'UNKNOWN001',
+            'status' => 'success',
+            'amount' => 75000,
+        ], [
+            'X-Callback-Token' => 'wrong-token',
+        ]);
+
+        $response->assertForbidden();
+    }
+
+    public function test_callback_can_confirm_successful_payment(): void
+    {
+        config(['services.payment.callback_token' => 'secret-test-token']);
+
+        $data = $this->createBooking();
+
+        Payment::create([
+            'booking_code' => 'BKTEST001',
+            'user_id' => $data['user']->id,
+            'method' => 'qris',
+            'amount' => 75000,
+            'status' => 'pending',
+            'reference' => 'CALLBACK001',
+        ]);
+
+        $response = $this->postJson(route('payment.callback'), [
+            'reference' => 'CALLBACK001',
+            'status' => 'success',
+            'amount' => 75000,
+        ], [
+            'X-Callback-Token' => 'secret-test-token',
+        ]);
+
+        $response->assertOk();
+
+        $this->assertDatabaseHas('payments', [
+            'reference' => 'CALLBACK001',
+            'status' => 'success',
+        ]);
+
+        $this->assertDatabaseCount('tickets', 1);
+    }
+
+    public function test_callback_cannot_change_successful_payment_to_failed(): void
+    {
+        config(['services.payment.callback_token' => 'secret-test-token']);
+
+        $data = $this->createBooking();
+
+        $payment = Payment::create([
+            'booking_code' => 'BKTEST001',
+            'user_id' => $data['user']->id,
+            'method' => 'qris',
+            'amount' => 75000,
+            'status' => 'pending',
+            'reference' => 'CALLBACK002',
+        ]);
+
+        $payment->markAsPaid();
+
+        $this->postJson(route('payment.callback'), [
+            'reference' => 'CALLBACK002',
+            'status' => 'failed',
+            'amount' => 75000,
+        ], [
+            'X-Callback-Token' => 'secret-test-token',
+        ])->assertStatus(409);
+
+        $this->assertDatabaseHas('payments', [
+            'id' => $payment->id,
+            'status' => 'success',
+        ]);
+
+        $this->assertDatabaseCount('tickets', 1);
+    }
+
+    public function test_callback_returns_not_found_for_unknown_reference(): void
+    {
+        config(['services.payment.callback_token' => 'secret-test-token']);
+
+        $response = $this->postJson(route('payment.callback'), [
+            'reference' => 'REFERENCE_NOT_FOUND',
+            'status' => 'success',
+            'amount' => 75000,
+        ], [
+            'X-Callback-Token' => 'secret-test-token',
+        ]);
+
+        $response->assertNotFound();
+    }
+    public function test_releasing_expired_booking_also_expires_payment(): void
+    {
+        $data = $this->createBooking();
+
+        // Buat pembayaran yang masih pending.
+        Payment::create([
+            'booking_code' => 'BKTEST001',
+            'user_id' => $data['user']->id,
+            'method' => 'qris',
+            'amount' => 75000,
+            'status' => 'pending',
+            'reference' => 'PAY_EXPIRED_TEST',
+        ]);
+
+        // Ubah waktu kedaluwarsa booking menjadi masa lalu.
+        $data['booking']->update([
+            'expires_at' => now()->subMinute(),
+        ]);
+
+        // Jalankan proses pelepasan booking kedaluwarsa.
+        Booking::releaseExpired();
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $data['booking']->id,
+            'status' => 'expired',
+        ]);
+
+        $this->assertDatabaseHas('payments', [
+            'booking_code' => 'BKTEST001',
+            'status' => 'expired',
+        ]);
+
+        $this->assertDatabaseHas('seats', [
+            'id' => $data['seat']->id,
+            'is_booked' => false,
+        ]);
+
+        $this->assertDatabaseHas('alerts', [
+            'user_id' => $data['user']->id,
+            'booking_code' => 'BKTEST001',
+            'title' => 'Pembayaran kedaluwarsa',
+        ]);
+    }
+    public function test_releasing_expired_booking_keeps_seat_booked_if_another_paid_booking_exists(): void
+    {
+        $data = $this->createBooking();
+
+        // Buat booking lain yang sudah berhasil dibayar pada kursi yang sama.
+        $paidBooking = Booking::create([
+            'booking_code' => 'BKPAIDTEST001',
+            'user_id' => $data['user']->id,
+            'schedule_id' => $data['schedule']->id,
+            'seat_id' => $data['seat']->id,
+            'price' => 75000,
+            'status' => 'paid',
+            'expires_at' => null,
+        ]);
+
+        // Kedaluwarsakan booking pertama.
+        $data['booking']->update([
+            'expires_at' => now()->subMinute(),
+        ]);
+
+        // Jalankan proses kedaluwarsa.
+        Booking::releaseExpired();
+
+        // Booking pertama harus kedaluwarsa.
+        $this->assertDatabaseHas('bookings', [
+            'id' => $data['booking']->id,
+            'status' => 'expired',
+        ]);
+
+        // Booking kedua harus tetap paid.
+        $this->assertDatabaseHas('bookings', [
+            'id' => $paidBooking->id,
+            'status' => 'paid',
+        ]);
+
+        // Kursi tidak boleh dilepaskan.
+        $this->assertDatabaseHas('seats', [
+            'id' => $data['seat']->id,
+            'is_booked' => true,
+        ]);
+    }
+    public function test_callback_rejects_amount_that_does_not_match_booking_total(): void
+    {
+        config(['services.payment.callback_token' => 'secret-test-token']);
+
+        $data = $this->createBooking();
+
+        Payment::create([
+            'booking_code' => 'BKTEST001',
+            'user_id' => $data['user']->id,
+            'method' => 'qris',
+            'amount' => 70000,
+            'status' => 'pending',
+            'reference' => 'CALLBACK_AMOUNT_MISMATCH',
+        ]);
+
+        $response = $this->postJson(route('payment.callback'), [
+            'reference' => 'CALLBACK_AMOUNT_MISMATCH',
+            'status' => 'success',
+            'amount' => 70000,
+        ], [
+            'X-Callback-Token' => 'secret-test-token',
+        ]);
+
+        $response->assertStatus(422);
+
+        $this->assertDatabaseHas('payments', [
+            'reference' => 'CALLBACK_AMOUNT_MISMATCH',
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseCount('tickets', 0);
+    }
+public function test_late_success_callback_cannot_pay_expired_booking(): void
+{
+    config(['services.payment.callback_token' => 'secret-test-token']);
+
+    $data = $this->createBooking();
+
+    Payment::create([
+        'booking_code' => 'BKTEST001',
+        'user_id' => $data['user']->id,
+        'method' => 'qris',
+        'amount' => 75000,
+        'status' => 'pending',
+        'reference' => 'CALLBACK_LATE_SUCCESS',
+    ]);
+
+    $data['booking']->update([
+        'expires_at' => now()->subMinute(),
+    ]);
+
+    $response = $this->postJson(route('payment.callback'), [
+        'reference' => 'CALLBACK_LATE_SUCCESS',
+        'status' => 'success',
+        'amount' => 75000,
+    ], [
+        'X-Callback-Token' => 'secret-test-token',
+    ]);
+
+    $response->assertStatus(409);
+
+    $this->assertDatabaseHas('payments', [
+        'reference' => 'CALLBACK_LATE_SUCCESS',
+        'status' => 'expired',
+    ]);
+
+    $this->assertDatabaseHas('bookings', [
+        'id' => $data['booking']->id,
+        'status' => 'expired',
+    ]);
+
+    $this->assertDatabaseCount('tickets', 0);
+}
+    public function test_mark_as_paid_rejects_amount_that_does_not_match_booking_total(): void
+    {
+        $data = $this->createBooking();
+
+        $payment = Payment::create([
+            'booking_code' => 'BKTEST001',
+            'user_id' => $data['user']->id,
+            'method' => 'qris',
+            'amount' => 70000,
+            'status' => 'pending',
+            'reference' => 'PAY_AMOUNT_MISMATCH',
+        ]);
+
+        $payment->markAsPaid();
+
+        $this->assertDatabaseHas('payments', [
+            'id' => $payment->id,
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $data['booking']->id,
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseCount('tickets', 0);
+    }
+
 }
