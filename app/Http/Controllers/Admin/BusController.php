@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
 use App\Models\Bus;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class BusController extends Controller
@@ -25,6 +27,19 @@ class BusController extends Controller
     }
 
     /**
+     * Mengambil atribut bus yang aman untuk audit.
+     */
+    private function busSnapshot(Bus $bus): array
+    {
+        return [
+            'nama_bus' => $bus->nama_bus,
+            'nomor_polisi' => $bus->nomor_polisi,
+            'kapasitas' => $bus->kapasitas,
+            'status' => $bus->status,
+        ];
+    }
+
+    /**
      * Menambahkan armada baru.
      */
     public function store(Request $request)
@@ -36,7 +51,20 @@ class BusController extends Controller
             'status' => ['required', Rule::in(['aktif', 'nonaktif'])],
         ]);
 
-        $bus = Bus::create($validated);
+        $bus = DB::transaction(function () use ($validated) {
+            $bus = Bus::create($validated);
+
+            AuditLog::record(
+                'bus.created',
+                'Bus',
+                $bus->id,
+                'Admin menambahkan armada ' . $bus->nama_bus . '.',
+                null,
+                $this->busSnapshot($bus)
+            );
+
+            return $bus;
+        });
 
         return response()->json([
             'message' => 'Armada berhasil ditambahkan.',
@@ -68,11 +96,35 @@ class BusController extends Controller
             'status' => ['required', Rule::in(['aktif', 'nonaktif'])],
         ]);
 
-        $bus->update($validated);
+        $bus = DB::transaction(function () use ($id, $validated) {
+            $bus = Bus::whereKey($id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $oldValues = $this->busSnapshot($bus);
+
+            $bus->update($validated);
+            $bus->refresh();
+
+            $newValues = $this->busSnapshot($bus);
+
+            if ($oldValues !== $newValues) {
+                AuditLog::record(
+                    'bus.updated',
+                    'Bus',
+                    $bus->id,
+                    'Admin memperbarui data armada ' . $bus->nama_bus . '.',
+                    $oldValues,
+                    $newValues
+                );
+            }
+
+            return $bus;
+        });
 
         return response()->json([
             'message' => 'Data armada berhasil diperbarui.',
-            'data' => $bus->fresh(),
+            'data' => $bus,
         ]);
     }
 
@@ -81,15 +133,37 @@ class BusController extends Controller
      */
     public function destroy(int $id)
     {
-        $bus = Bus::findOrFail($id);
+        $deleted = DB::transaction(function () use ($id) {
+            $bus = Bus::whereKey($id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        if ($bus->schedules()->exists()) {
+            if ($bus->schedules()->exists()) {
+                return false;
+            }
+
+            $oldValues = $this->busSnapshot($bus);
+            $busName = $bus->nama_bus;
+
+            $bus->delete();
+
+            AuditLog::record(
+                'bus.deleted',
+                'Bus',
+                $bus->id,
+                'Admin menghapus armada ' . $busName . '.',
+                $oldValues,
+                null
+            );
+
+            return true;
+        });
+
+        if (!$deleted) {
             return response()->json([
                 'message' => 'Armada tidak dapat dihapus karena masih digunakan oleh jadwal.',
             ], 409);
         }
-
-        $bus->delete();
 
         return response()->json([
             'message' => 'Armada berhasil dihapus.',

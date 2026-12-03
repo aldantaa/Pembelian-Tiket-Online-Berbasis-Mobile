@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -56,33 +57,45 @@ class UserTransactionController extends Controller
      */
     public function updateUser(Request $request, int $id)
     {
-        $user = DB::table('users')->find($id);
+    $validated = $request->validate([
+        'name' => ['required', 'string', 'max:255'],
+        'email' => [
+            'required',
+            'email',
+            'max:255',
+            Rule::unique('users', 'email')->ignore($id),
+        ],
+        'role' => ['required', Rule::in(['user', 'admin'])],
+        'password' => ['nullable', 'string', 'min:8'],
+    ]);
+
+    // Admin tidak boleh menurunkan hak akses dirinya sendiri.
+    if (
+        auth()->id() === $id &&
+        $validated['role'] !== 'admin'
+    ) {
+        return back()
+            ->withInput()
+            ->withErrors([
+                'role' => 'Kamu tidak dapat menghapus hak admin sendiri.',
+            ]);
+    }
+
+    DB::transaction(function () use ($id, $validated) {
+        $user = DB::table('users')
+            ->where('id', $id)
+            ->lockForUpdate()
+            ->first();
 
         abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
 
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => [
-                'required',
-                'email',
-                'max:255',
-                Rule::unique('users', 'email')->ignore($id),
-            ],
-            'role' => ['required', Rule::in(['user', 'admin'])],
-            'password' => ['nullable', 'string', 'min:8'],
-        ]);
+        $oldValues = [
+            'name' => $user->name,
+            'email' => $user->email,
+            'role' => $user->role,
+        ];
 
-        // Admin tidak boleh menurunkan hak akses dirinya sendiri.
-        if (
-            auth()->id() === $id &&
-            $validated['role'] !== 'admin'
-        ) {
-            return back()
-                ->withInput()
-                ->withErrors([
-                    'role' => 'Kamu tidak dapat menghapus hak admin sendiri.',
-                ]);
-        }
+        $passwordChanged = !empty($validated['password']);
 
         $data = [
             'name' => $validated['name'],
@@ -91,26 +104,49 @@ class UserTransactionController extends Controller
             'updated_at' => now(),
         ];
 
-        if (!empty($validated['password'])) {
+        if ($passwordChanged) {
             $data['password'] = Hash::make($validated['password']);
         }
 
-        DB::table('users')->where('id', $id)->update($data);
+        DB::table('users')
+            ->where('id', $id)
+            ->update($data);
 
-        return redirect()
-            ->route('admin.users')
-            ->with('success', 'Data pengguna berhasil diperbarui.');
+        $newValues = [
+            'name' => $validated['name'],
+            'email' => $validated['email'],
+            'role' => $validated['role'],
+            'password_changed' => $passwordChanged,
+        ];
+
+        if (
+            $oldValues !== [
+                'name' => $newValues['name'],
+                'email' => $newValues['email'],
+                'role' => $newValues['role'],
+            ] || $passwordChanged
+        ) {
+            AuditLog::record(
+                'user.updated',
+                'User',
+                $id,
+                'Admin memperbarui data pengguna ' . $validated['name'] . '.',
+                $oldValues,
+                $newValues
+            );
+        }
+    });
+
+    return redirect()
+        ->route('admin.users')
+        ->with('success', 'Data pengguna berhasil diperbarui.');
     }
 
-    /**
-     * KF-08: Hapus pengguna.
-     */
+/**
+ * KF-08: Hapus pengguna.
+ */
     public function deleteUser(int $id)
     {
-        $user = DB::table('users')->find($id);
-
-        abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
-
         if (auth()->id() === $id) {
             return back()->with(
                 'error',
@@ -118,25 +154,61 @@ class UserTransactionController extends Controller
             );
         }
 
-        if ($user->role === 'admin') {
+        $deleted = DB::transaction(function () use ($id) {
+            $user = DB::table('users')
+                ->where('id', $id)
+                ->lockForUpdate()
+                ->first();
+
+            abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
+
+            if ($user->role === 'admin') {
+                return 'admin';
+            }
+
+            $hasBookings = DB::table('bookings')
+                ->where('user_id', $id)
+                ->exists();
+
+            if ($hasBookings) {
+                return 'bookings';
+            }
+
+            $oldValues = [
+                'name' => $user->name,
+                'email' => $user->email,
+                'role' => $user->role,
+            ];
+
+            DB::table('users')
+                ->where('id', $id)
+                ->delete();
+
+            AuditLog::record(
+                'user.deleted',
+                'User',
+                $id,
+                'Admin menghapus pengguna ' . $user->name . '.',
+                $oldValues,
+                null
+            );
+
+            return 'deleted';
+        });
+
+        if ($deleted === 'admin') {
             return back()->with(
                 'error',
                 'Akun admin tidak dapat dihapus melalui fitur ini.'
             );
         }
 
-        $hasBookings = DB::table('bookings')
-            ->where('user_id', $id)
-            ->exists();
-
-        if ($hasBookings) {
+        if ($deleted === 'bookings') {
             return back()->with(
                 'error',
                 'Pengguna memiliki riwayat pemesanan. Akun tidak dihapus agar riwayat transaksi tetap terjaga.'
             );
         }
-
-        DB::table('users')->where('id', $id)->delete();
 
         return redirect()
             ->route('admin.users')
