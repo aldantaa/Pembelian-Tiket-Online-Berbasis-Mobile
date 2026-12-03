@@ -213,16 +213,49 @@ class ReportTest extends TestCase
             });
     }
 
-    public function test_admin_can_export_payment_report_as_csv(): void
+
+
+public function test_admin_can_export_payment_report_as_csv(): void
+{
+    $admin = $this->createAdmin();
+    $user = User::factory()->create();
+
+    $this->createPaidTransaction(
+        $user,
+        'BOOKEXPORT01',
+        1,
+        75000
+    );
+
+    $response = $this->actingAs($admin)
+        ->get(route('admin.export'));
+
+    $response->assertOk();
+
+    $this->assertStringContainsString(
+        'text/csv',
+        $response->headers->get('Content-Type')
+    );
+
+    $csv = $response->streamedContent();
+
+    $this->assertStringContainsString('Kode Booking', $csv);
+    $this->assertStringContainsString('BOOKEXPORT01', $csv);
+    $this->assertStringContainsString('Madiun', $csv);
+    $this->assertStringContainsString('Surabaya', $csv);
+    $this->assertStringContainsString('75000', $csv);
+}
+
+    public function test_csv_export_does_not_duplicate_payment_for_multiple_seats(): void
     {
         $admin = $this->createAdmin();
         $user = User::factory()->create();
 
         $this->createPaidTransaction(
             $user,
-            'BOOKEXPORT01',
-            1,
-            75000
+            'BOOKEXPORTMULTI01',
+            2,
+            150000
         );
 
         $response = $this->actingAs($admin)
@@ -230,18 +263,19 @@ class ReportTest extends TestCase
 
         $response->assertOk();
 
-        $this->assertStringContainsString(
-            'text/csv',
-            $response->headers->get('Content-Type')
-        );
-
         $csv = $response->streamedContent();
 
-        $this->assertStringContainsString('Kode Booking', $csv);
-        $this->assertStringContainsString('BOOKEXPORT01', $csv);
-        $this->assertStringContainsString('Madiun', $csv);
-        $this->assertStringContainsString('Surabaya', $csv);
-        $this->assertStringContainsString('75000', $csv);
+        $this->assertSame(
+            1,
+            substr_count($csv, 'BOOKEXPORTMULTI01'),
+            'Kode booking seharusnya hanya muncul satu kali dalam CSV.'
+        );
+
+        $this->assertSame(
+            1,
+            substr_count($csv, '150000'),
+            'Nominal pembayaran seharusnya hanya muncul satu kali dalam CSV.'
+        );
     }
 
     public function test_regular_user_cannot_access_report_dashboard(): void

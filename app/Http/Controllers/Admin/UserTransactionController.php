@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -56,33 +57,45 @@ class UserTransactionController extends Controller
      */
     public function updateUser(Request $request, int $id)
     {
-        $user = DB::table('users')->find($id);
+    $validated = $request->validate([
+        'name' => ['required', 'string', 'max:255'],
+        'email' => [
+            'required',
+            'email',
+            'max:255',
+            Rule::unique('users', 'email')->ignore($id),
+        ],
+        'role' => ['required', Rule::in(['user', 'admin'])],
+        'password' => ['nullable', 'string', 'min:8'],
+    ]);
+
+    // Admin tidak boleh menurunkan hak akses dirinya sendiri.
+    if (
+        auth()->id() === $id &&
+        $validated['role'] !== 'admin'
+    ) {
+        return back()
+            ->withInput()
+            ->withErrors([
+                'role' => 'Kamu tidak dapat menghapus hak admin sendiri.',
+            ]);
+    }
+
+    DB::transaction(function () use ($id, $validated) {
+        $user = DB::table('users')
+            ->where('id', $id)
+            ->lockForUpdate()
+            ->first();
 
         abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
 
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => [
-                'required',
-                'email',
-                'max:255',
-                Rule::unique('users', 'email')->ignore($id),
-            ],
-            'role' => ['required', Rule::in(['user', 'admin'])],
-            'password' => ['nullable', 'string', 'min:8'],
-        ]);
+        $oldValues = [
+            'name' => $user->name,
+            'email' => $user->email,
+            'role' => $user->role,
+        ];
 
-        // Admin tidak boleh menurunkan hak akses dirinya sendiri.
-        if (
-            auth()->id() === $id &&
-            $validated['role'] !== 'admin'
-        ) {
-            return back()
-                ->withInput()
-                ->withErrors([
-                    'role' => 'Kamu tidak dapat menghapus hak admin sendiri.',
-                ]);
-        }
+        $passwordChanged = !empty($validated['password']);
 
         $data = [
             'name' => $validated['name'],
@@ -91,26 +104,49 @@ class UserTransactionController extends Controller
             'updated_at' => now(),
         ];
 
-        if (!empty($validated['password'])) {
+        if ($passwordChanged) {
             $data['password'] = Hash::make($validated['password']);
         }
 
-        DB::table('users')->where('id', $id)->update($data);
+        DB::table('users')
+            ->where('id', $id)
+            ->update($data);
 
-        return redirect()
-            ->route('admin.users')
-            ->with('success', 'Data pengguna berhasil diperbarui.');
+        $newValues = [
+            'name' => $validated['name'],
+            'email' => $validated['email'],
+            'role' => $validated['role'],
+            'password_changed' => $passwordChanged,
+        ];
+
+        if (
+            $oldValues !== [
+                'name' => $newValues['name'],
+                'email' => $newValues['email'],
+                'role' => $newValues['role'],
+            ] || $passwordChanged
+        ) {
+            AuditLog::record(
+                'user.updated',
+                'User',
+                $id,
+                'Admin memperbarui data pengguna ' . $validated['name'] . '.',
+                $oldValues,
+                $newValues
+            );
+        }
+    });
+
+    return redirect()
+        ->route('admin.users')
+        ->with('success', 'Data pengguna berhasil diperbarui.');
     }
 
-    /**
-     * KF-08: Hapus pengguna.
-     */
+/**
+ * KF-08: Hapus pengguna.
+ */
     public function deleteUser(int $id)
     {
-        $user = DB::table('users')->find($id);
-
-        abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
-
         if (auth()->id() === $id) {
             return back()->with(
                 'error',
@@ -118,44 +154,101 @@ class UserTransactionController extends Controller
             );
         }
 
-        if ($user->role === 'admin') {
+        $deleted = DB::transaction(function () use ($id) {
+            $user = DB::table('users')
+                ->where('id', $id)
+                ->lockForUpdate()
+                ->first();
+
+            abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
+
+            if ($user->role === 'admin') {
+                return 'admin';
+            }
+
+            $hasBookings = DB::table('bookings')
+                ->where('user_id', $id)
+                ->exists();
+
+            if ($hasBookings) {
+                return 'bookings';
+            }
+
+            $oldValues = [
+                'name' => $user->name,
+                'email' => $user->email,
+                'role' => $user->role,
+            ];
+
+            DB::table('users')
+                ->where('id', $id)
+                ->delete();
+
+            AuditLog::record(
+                'user.deleted',
+                'User',
+                $id,
+                'Admin menghapus pengguna ' . $user->name . '.',
+                $oldValues,
+                null
+            );
+
+            return 'deleted';
+        });
+
+        if ($deleted === 'admin') {
             return back()->with(
                 'error',
                 'Akun admin tidak dapat dihapus melalui fitur ini.'
             );
         }
 
-        $hasBookings = DB::table('bookings')
-            ->where('user_id', $id)
-            ->exists();
-
-        if ($hasBookings) {
+        if ($deleted === 'bookings') {
             return back()->with(
                 'error',
                 'Pengguna memiliki riwayat pemesanan. Akun tidak dihapus agar riwayat transaksi tetap terjaga.'
             );
         }
 
-        DB::table('users')->where('id', $id)->delete();
-
         return redirect()
             ->route('admin.users')
             ->with('success', 'Pengguna berhasil dihapus.');
     }
 
-    /**
-     * KF-08: Daftar transaksi.
-     */
+
+/**
+ * KF-08: Daftar transaksi.
+ */
     public function transactions()
     {
-        $transactions = DB::table('payments')
-            ->leftJoin(
-                'bookings',
-                'payments.booking_code',
-                '=',
-                'bookings.booking_code'
+        // Satu kode booking dapat memiliki beberapa kursi.
+        // Kelompokkan status booking agar satu pembayaran
+        // hanya menghasilkan satu baris transaksi.
+        $bookingStatuses = DB::table('bookings')
+            ->select(
+                'booking_code',
+                DB::raw('MAX(status) as booking_status')
             )
-            ->leftJoin('users', 'payments.user_id', '=', 'users.id')
+            ->groupBy('booking_code');
+
+        $transactions = DB::table('payments')
+            ->leftJoinSub(
+                $bookingStatuses,
+                'booking_statuses',
+                function ($join) {
+                    $join->on(
+                        'payments.booking_code',
+                        '=',
+                        'booking_statuses.booking_code'
+                    );
+                }
+            )
+            ->leftJoin(
+                'users',
+                'payments.user_id',
+                '=',
+                'users.id'
+            )
             ->select(
                 'payments.id',
                 'payments.booking_code',
@@ -167,7 +260,7 @@ class UserTransactionController extends Controller
                 'payments.reference',
                 'payments.paid_at',
                 'payments.created_at',
-                'bookings.status as booking_status'
+                'booking_statuses.booking_status'
             )
             ->orderByDesc('payments.created_at')
             ->paginate(10);
@@ -175,110 +268,77 @@ class UserTransactionController extends Controller
         return view('admin.transactions', compact('transactions'));
     }
 
-    /**
-     * KF-08: Perbarui status transaksi.
-     */
-    public function updateTransaction(Request $request, int $id)
-    {
-        $validated = $request->validate([
-            'status' => [
-                'required',
-                Rule::in(['pending', 'paid', 'failed', 'expired']),
-            ],
-        ]);
+public function export()
+{
+    // Satu booking_code diasumsikan hanya memiliki satu jadwal.
+    // MIN(schedule_id) memastikan hasil tetap satu baris
+    // untuk setiap kode booking.
+    $bookingGroups = DB::table('bookings')
+        ->select(
+            'booking_code',
+            DB::raw('MIN(schedule_id) as schedule_id')
+        )
+        ->groupBy('booking_code');
 
-        $payment = DB::table('payments')->find($id);
+    $payments = DB::table('payments')
+        ->joinSub(
+            $bookingGroups,
+            'booking_groups',
+            function ($join) {
+                $join->on(
+                    'payments.booking_code',
+                    '=',
+                    'booking_groups.booking_code'
+                );
+            }
+        )
+        ->join(
+            'schedules',
+            'booking_groups.schedule_id',
+            '=',
+            'schedules.id'
+        )
+        ->where('payments.status', 'success')
+        ->select(
+            'payments.booking_code',
+            'payments.amount',
+            'payments.paid_at',
+            'schedules.kota_asal',
+            'schedules.kota_tujuan'
+        )
+        ->orderByDesc('payments.paid_at')
+        ->get();
 
-        abort_if(!$payment, 404, 'Transaksi tidak ditemukan.');
+    $filename = 'laporan-pendapatan-' . now()->format('Ymd-His') . '.csv';
 
-        // Pembayaran yang sudah berhasil tidak boleh diubah
-        // secara manual menjadi status lain melalui fitur ini.
-        if (
-            $payment->status === 'paid' &&
-            $validated['status'] !== 'paid'
-        ) {
-            return back()->with(
-                'error',
-                'Transaksi yang sudah dibayar tidak dapat dibatalkan melalui halaman ini.'
-            );
+    return response()->streamDownload(function () use ($payments) {
+        $output = fopen('php://output', 'w');
+
+        // BOM agar karakter UTF-8 terbaca dengan baik di Excel.
+        fwrite($output, "\xEF\xBB\xBF");
+
+        fputcsv($output, [
+            'Kode Booking',
+            'Asal',
+            'Tujuan',
+            'Jumlah Pembayaran',
+            'Tanggal Pembayaran',
+        ], ';');
+
+        foreach ($payments as $payment) {
+            fputcsv($output, [
+                $payment->booking_code,
+                $payment->kota_asal,
+                $payment->kota_tujuan,
+                $payment->amount,
+                $payment->paid_at,
+            ], ';');
         }
 
-        DB::transaction(function () use ($payment, $validated) {
-            $status = $validated['status'];
+        fclose($output);
+    }, $filename, [
+        'Content-Type' => 'text/csv; charset=UTF-8',
+    ]);
+}
 
-            DB::table('payments')
-                ->where('id', $payment->id)
-                ->update([
-                    'status' => $status,
-                    'paid_at' => $status === 'paid'
-                        ? ($payment->paid_at ?? now())
-                        : null,
-                    'updated_at' => now(),
-                ]);
-
-            // Jangan mengubah status booking menjadi paid
-            // tanpa proses pembayaran yang sah.
-            if ($status !== 'paid') {
-                DB::table('bookings')
-                    ->where('booking_code', $payment->booking_code)
-                    ->where('status', '!=', 'paid')
-                    ->update([
-                        'status' => $status,
-                        'updated_at' => now(),
-                    ]);
-            }
-        });
-
-        return redirect()
-            ->route('admin.transactions')
-            ->with('success', 'Status transaksi berhasil diperbarui.');
-    }
-
-    public function export()
-    {
-        $payments = \Illuminate\Support\Facades\DB::table('payments')
-            ->join('bookings', 'payments.booking_code', '=', 'bookings.booking_code')
-            ->join('schedules', 'bookings.schedule_id', '=', 'schedules.id')
-            ->where('payments.status', 'success')
-            ->select(
-                'payments.booking_code',
-                'payments.amount',
-                'payments.paid_at',
-                'schedules.kota_asal',
-                'schedules.kota_tujuan'
-            )
-            ->orderByDesc('payments.paid_at')
-            ->get();
-
-        $filename = 'laporan-pendapatan-' . now()->format('Ymd-His') . '.csv';
-
-        return response()->streamDownload(function () use ($payments) {
-            $output = fopen('php://output', 'w');
-
-            // BOM agar karakter UTF-8 terbaca dengan baik di Excel.
-            fwrite($output, "\xEF\xBB\xBF");
-
-            fputcsv($output, [
-                'Kode Booking',
-                'Asal',
-                'Tujuan',
-                'Jumlah Pembayaran',
-                'Tanggal Pembayaran',
-            ], ';');
-
-            foreach ($payments as $payment) {
-                fputcsv($output, [
-                    $payment->booking_code,
-                    $payment->kota_asal,
-                    $payment->kota_tujuan,
-                    $payment->amount,
-                    $payment->paid_at,
-                ], ';');
-            }
-
-            fclose($output);
-        }, $filename, [
-            'Content-Type' => 'text/csv; charset=UTF-8',
-        ]);
-    }
 }

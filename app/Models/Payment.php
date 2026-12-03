@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 class Payment extends Model
 {
@@ -43,13 +44,14 @@ class Payment extends Model
         DB::transaction(function () {
             $payment = static::whereKey($this->id)
                 ->lockForUpdate()
-                ->first();
+                ->firstOrFail();
 
-            if ($payment->status === 'success') {
+            if ($payment->status !== 'pending') {
                 return;
             }
 
             $bookings = Booking::where('booking_code', $payment->booking_code)
+                ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
 
@@ -57,6 +59,24 @@ class Payment extends Model
                 $bookings->isEmpty() ||
                 $bookings->contains(fn ($booking) => $booking->status !== 'pending')
             ) {
+                return;
+            }
+
+            // Pastikan nominal pembayaran sama dengan total seluruh booking.
+            $bookingTotal = (int) $bookings->sum('price');
+
+            if (
+                $bookingTotal <= 0 ||
+                $bookingTotal !== (int) $payment->amount
+            ) {
+                return;
+            }
+
+            // Pastikan seluruh booking masih dalam masa pembayaran.
+            if ($bookings->contains(
+                fn ($booking) => $booking->expires_at === null ||
+                    $booking->expires_at->isPast()
+            )) {
                 return;
             }
 
@@ -98,29 +118,68 @@ class Payment extends Model
     // Pembayaran gagal/kedaluwarsa: booking dibatalkan dan kursi dibuka.
     public function markAsFailed(string $status = 'failed'): void
     {
+        if (! in_array($status, ['failed', 'expired'], true)) {
+            throw new InvalidArgumentException('Status pembayaran tidak valid.');
+        }
+
         DB::transaction(function () use ($status) {
             $payment = static::whereKey($this->id)
                 ->lockForUpdate()
-                ->first();
+                ->firstOrFail();
 
-            if ($payment->status === 'success') {
+            if ($payment->status !== 'pending') {
                 return;
             }
+
+            $bookings = Booking::where('booking_code', $payment->booking_code)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if (
+                $bookings->isEmpty() ||
+                $bookings->contains(fn ($booking) => $booking->status !== 'pending')
+            ) {
+                return;
+            }
+
+            // Kunci kursi dengan urutan ID yang konsisten.
+            $seatIds = $bookings->pluck('seat_id')
+                ->unique()
+                ->sort()
+                ->values();
+
+            $seats = Seat::whereIn('id', $seatIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
 
             $payment->update([
                 'status' => $status,
             ]);
 
-            foreach (
-                Booking::where('booking_code', $payment->booking_code)->get()
-                as $booking
-            ) {
+            foreach ($bookings as $booking) {
                 $booking->update([
                     'status' => $status === 'expired' ? 'expired' : 'cancelled',
+                    'expires_at' => null,
                 ]);
+            }
 
-                Seat::whereKey($booking->seat_id)
-                    ->update(['is_booked' => false]);
+            // Jangan membuka kursi jika masih ada booking aktif lainnya.
+            foreach ($seats as $seat) {
+                $activeBooking = Booking::where('seat_id', $seat->id)
+                    ->where(function ($query) {
+                        $query->where('status', 'paid')
+                            ->orWhere(function ($query) {
+                                $query->where('status', 'pending')
+                                    ->where('expires_at', '>', now());
+                            });
+                    })
+                    ->exists();
+
+                if (! $activeBooking) {
+                    $seat->update(['is_booked' => false]);
+                }
             }
 
             Alert::create([

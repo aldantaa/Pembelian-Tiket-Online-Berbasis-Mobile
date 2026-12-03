@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Bus;
 use App\Models\Alert;
+use App\Models\AuditLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -137,7 +138,23 @@ private function resolveBus(string $namaBus): Bus
             DB::table('seats')->insert($seats);
         }
     }
-
+    /**
+     * Mengambil atribut jadwal yang aman untuk audit.
+     */
+    private function scheduleSnapshot(object $schedule): array
+    {
+        return [
+            'bus_id' => $schedule->bus_id,
+            'nama_bus' => $schedule->nama_bus,
+            'kota_asal' => $schedule->kota_asal,
+            'kota_tujuan' => $schedule->kota_tujuan,
+            'waktu_keberangkatan' => $schedule->waktu_keberangkatan,
+            'waktu_tiba' => $schedule->waktu_tiba,
+            'harga' => (float) $schedule->harga,
+            'kapasitas' => $schedule->kapasitas,
+            'kursi_tersedia' => $schedule->kursi_tersedia,
+        ];
+    }
     /**
      * Menyimpan jadwal baru beserta 40 kursinya.
      */
@@ -162,7 +179,20 @@ private function resolveBus(string $namaBus): Bus
                 'updated_at' => now(),
             ]);
 
-            $this->generateSeats($scheduleId);
+            $schedule = DB::table('schedules')
+    ->where('id', $scheduleId)
+    ->first();
+
+            AuditLog::record(
+                'schedule.created',
+                'Schedule',
+                $scheduleId,
+                'Admin menambahkan jadwal perjalanan '
+                    . $schedule->kota_asal . ' - '
+                    . $schedule->kota_tujuan . '.',
+                null,
+                $this->scheduleSnapshot($schedule)
+            );
         });
 
         return redirect()
@@ -185,7 +215,7 @@ private function resolveBus(string $namaBus): Bus
                 ->first();
 
             abort_if(!$oldSchedule, 404, 'Jadwal tidak ditemukan.');
-
+            $oldValues = $this->scheduleSnapshot($oldSchedule);
             // Bandingkan data jadwal lama dan baru.
             $changes = [];
 
@@ -258,6 +288,24 @@ private function resolveBus(string $namaBus): Bus
                     'kursi_tersedia' => $availableSeats,
                     'updated_at' => now(),
                 ]);
+                $newSchedule = DB::table('schedules')
+                ->where('id', $id)
+                ->first();
+
+            $newValues = $this->scheduleSnapshot($newSchedule);
+
+            if ($oldValues !== $newValues) {
+                AuditLog::record(
+                    'schedule.updated',
+                    'Schedule',
+                    $id,
+                    'Admin memperbarui jadwal perjalanan '
+                        . $newSchedule->kota_asal . ' - '
+                        . $newSchedule->kota_tujuan . '.',
+                    $oldValues,
+                    $newValues
+                );
+            }
 
             // Kirim notifikasi jika memang ada perubahan.
             if (!empty($changes)) {
@@ -284,31 +332,60 @@ private function resolveBus(string $namaBus): Bus
             ->route('admin.schedules')
             ->with('success', 'Jadwal berhasil diperbarui.');
     }
-
     /**
      * Menghapus jadwal yang belum memiliki pemesanan.
      */
     public function delete(int $id)
     {
-        $exists = DB::table('schedules')
-            ->where('id', $id)
-            ->exists();
+        $deleted = DB::transaction(function () use ($id): bool {
+            // Kunci jadwal agar tidak dihapus ketika proses booking berjalan.
+            $schedule = DB::table('schedules')
+                ->where('id', $id)
+                ->lockForUpdate()
+                ->first();
 
-        abort_if(!$exists, 404, 'Jadwal tidak ditemukan.');
+            abort_if(!$schedule, 404, 'Jadwal tidak ditemukan.');
 
-        $hasBookings = DB::table('bookings')
-            ->where('schedule_id', $id)
-            ->exists();
+            // Semua status booking tetap dianggap sebagai riwayat pemesanan.
+            $hasBookings = DB::table('bookings')
+                ->where('schedule_id', $id)
+                ->exists();
 
-        if ($hasBookings) {
+            if ($hasBookings) {
+                return false;
+            }
+
+            $oldValues = $this->scheduleSnapshot($schedule);
+
+            $scheduleDescription = 'Admin menghapus jadwal perjalanan '
+                . $schedule->kota_asal . ' - '
+                . $schedule->kota_tujuan . '.';
+
+            // Kursi yang terkait akan ikut terhapus melalui foreign key.
+            DB::table('schedules')
+                ->where('id', $id)
+                ->delete();
+
+            AuditLog::record(
+                'schedule.deleted',
+                'Schedule',
+                $id,
+                $scheduleDescription,
+                $oldValues,
+                null
+            );
+
+            return true;
+        });
+
+        if (!$deleted) {
             return redirect()
                 ->route('admin.schedules')
-                ->with('error', 'Jadwal tidak dapat dihapus karena sudah memiliki pemesanan.');
+                ->with(
+                    'error',
+                    'Jadwal tidak dapat dihapus karena sudah memiliki riwayat pemesanan.'
+                );
         }
-
-        DB::table('schedules')
-            ->where('id', $id)
-            ->delete();
 
         return redirect()
             ->route('admin.schedules')
