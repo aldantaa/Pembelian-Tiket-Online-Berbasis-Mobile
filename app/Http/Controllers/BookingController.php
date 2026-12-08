@@ -16,36 +16,72 @@ class BookingController extends Controller
     private const HOLD_MINUTES = 30;
 
     // Halaman data penumpang (setelah memilih kursi)
+
     public function passenger(Request $request)
     {
+        // Tetap mendukung parameter lama "bus".
+        $request->merge([
+            'schedule_id' => $request->input(
+                'schedule_id',
+                $request->input('bus')
+            ),
+        ]);
+
+        // Validasi jadwal dan nomor kursi.
+        $data = $request->validate([
+            'schedule_id' => [
+                'required',
+                'integer',
+                'exists:schedules,id',
+            ],
+            'seats' => [
+                'required',
+                'string',
+                'max:29',
+            ],
+        ]);
+
+        // Lepaskan booking yang sudah kedaluwarsa.
         Booking::releaseExpired();
 
-        $schedule = Schedule::find($request->input('schedule_id', $request->input('bus')));
-        if (! $schedule) {
-            return redirect()->route('schedules')->with('error', 'Jadwal tidak ditemukan.');
-        }
+        $schedule = Schedule::findOrFail($data['schedule_id']);
 
-        $seatNumbers = $this->parseSeatNumbers((string) $request->input('seats', ''));
+        $seatNumbers = $this->parseSeatNumbers($data['seats']);
 
-        if (count($seatNumbers) < 1 || count($seatNumbers) > self::MAX_SEATS) {
-            return redirect()->route('booking.seats', $schedule->id)
+        if (
+            count($seatNumbers) < 1 ||
+            count($seatNumbers) > self::MAX_SEATS
+        ) {
+            return redirect()
+                ->route('booking.seats', $schedule->id)
                 ->with('error', 'Pilih 1 sampai ' . self::MAX_SEATS . ' kursi.');
         }
 
         $seats = Seat::where('schedule_id', $schedule->id)
             ->whereIn('seat_number', $seatNumbers)
-            ->orderByRaw('LEFT(seat_number, 1), CAST(SUBSTRING(seat_number, 2) AS UNSIGNED)')
+            ->orderByRaw(
+                'LEFT(seat_number, 1), CAST(SUBSTRING(seat_number, 2) AS UNSIGNED)'
+            )
             ->get();
 
-        if ($seats->count() !== count($seatNumbers) || $seats->contains('is_booked', true)) {
-            return redirect()->route('booking.seats', $schedule->id)
+        if (
+            $seats->count() !== count($seatNumbers) ||
+            $seats->contains('is_booked', true)
+        ) {
+            return redirect()
+                ->route('booking.seats', $schedule->id)
                 ->with('error', 'Ada kursi yang tidak tersedia. Silakan pilih ulang.');
         }
 
         $total = $seats->count() * (int) $schedule->harga;
 
-        return view('booking.passenger', compact('schedule', 'seats', 'total'));
+        return view('booking.passenger', compact(
+            'schedule',
+            'seats',
+            'total'
+        ));
     }
+
 
     // Simpan pemesanan: booking + penumpang + kunci kursi
     public function store(Request $request)
@@ -79,7 +115,9 @@ class BookingController extends Controller
         $userId = $request->user()->id;
 
         $code = DB::transaction(function () use ($data, $seatNumbers, $userId) {
-            $schedule = Schedule::findOrFail($data['schedule_id']);
+            $schedule = Schedule::whereKey($data['schedule_id'])
+                ->lockForUpdate()
+                ->firstOrFail();
 
             // kunci baris kursi agar dua orang tidak bisa memesan kursi yang sama
             $seats = Seat::where('schedule_id', $schedule->id)
@@ -126,13 +164,30 @@ class BookingController extends Controller
     }
 
     // "A1, a2 ,A1" -> ['A1', 'A2']
+
     private function parseSeatNumbers(string $raw): array
     {
-        return collect(explode(',', $raw))
-            ->map(fn ($s) => strtoupper(trim($s)))
-            ->filter(fn ($s) => preg_match('/^[A-Z][0-9]{1,2}$/', $s))
-            ->unique()
-            ->values()
-            ->all();
+        $seatNumbers = array_map(
+            fn ($seat) => strtoupper(trim($seat)),
+            explode(',', $raw)
+        );
+
+        // Tolak nomor kursi kosong atau format tidak valid.
+        foreach ($seatNumbers as $number) {
+            if (! preg_match('/^[A-Z][0-9]{1,2}$/', $number)) {
+                throw ValidationException::withMessages([
+                    'seats' => 'Format nomor kursi tidak valid. Silakan pilih ulang.',
+                ]);
+            }
+        }
+
+        // Tolak nomor kursi yang dipilih lebih dari satu kali.
+        if (count($seatNumbers) !== count(array_unique($seatNumbers))) {
+            throw ValidationException::withMessages([
+                'seats' => 'Nomor kursi tidak boleh dipilih lebih dari satu kali.',
+            ]);
+        }
+
+        return $seatNumbers;
     }
 }

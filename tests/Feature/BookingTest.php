@@ -269,4 +269,83 @@ public function test_booking_has_expiration_time_30_minutes(): void
             'is_booked' => false,
         ]);
     }
+    public function test_booking_rejects_invalid_seat_number(): void
+    {
+        $user = User::factory()->create();
+        $schedule = $this->createSchedule();
+
+        $this->createSeat($schedule, 'A1');
+
+        $response = $this->actingAs($user)->post(route('bookings.store'), [
+            'schedule_id' => $schedule->id,
+            'seats' => 'A1,INVALID',
+            'passengers' => $this->passengerData(['A1']),
+        ]);
+
+        $response->assertSessionHasErrors('seats');
+
+        $this->assertDatabaseCount('bookings', 0);
+
+        $this->assertDatabaseHas('seats', [
+            'schedule_id' => $schedule->id,
+            'seat_number' => 'A1',
+            'is_booked' => false,
+        ]);
+    }
+
+    public function test_booking_rejects_duplicate_seat_number(): void
+    {
+        $user = User::factory()->create();
+        $schedule = $this->createSchedule();
+
+        $this->createSeat($schedule, 'A1');
+
+        $response = $this->actingAs($user)->post(route('bookings.store'), [
+            'schedule_id' => $schedule->id,
+            'seats' => 'A1,A1',
+            'passengers' => $this->passengerData(['A1']),
+        ]);
+
+        $response->assertSessionHasErrors('seats');
+
+        $this->assertDatabaseCount('bookings', 0);
+
+        $this->assertDatabaseHas('seats', [
+            'schedule_id' => $schedule->id,
+            'seat_number' => 'A1',
+            'is_booked' => false,
+        ]);
+    }
+
+    public function test_booking_rejects_seat_from_another_schedule(): void
+    {
+        $user = User::factory()->create();
+
+        // Jadwal yang dikirim pengguna.
+        $requestedSchedule = $this->createSchedule();
+
+        // Kursi A1 sebenarnya hanya dimiliki jadwal lain.
+        $otherSchedule = $this->createSchedule();
+        $otherSeat = $this->createSeat($otherSchedule, 'A1');
+
+        $response = $this->actingAs($user)->post(route('bookings.store'), [
+            'schedule_id' => $requestedSchedule->id,
+            'seats' => 'A1',
+            'passengers' => $this->passengerData(['A1']),
+        ]);
+
+        $response->assertSessionHasErrors('seats');
+
+        // Tidak boleh ada booking yang terbentuk.
+        $this->assertDatabaseCount('bookings', 0);
+
+        // Kursi pada jadwal lain tidak boleh berubah.
+        $this->assertDatabaseHas('seats', [
+            'id' => $otherSeat->id,
+            'schedule_id' => $otherSchedule->id,
+            'seat_number' => 'A1',
+            'is_booked' => false,
+        ]);
+    }
+
 }
