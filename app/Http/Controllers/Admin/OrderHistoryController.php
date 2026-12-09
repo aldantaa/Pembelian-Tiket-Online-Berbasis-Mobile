@@ -13,6 +13,11 @@ class OrderHistoryController extends Controller
      */
     public function index(Request $request)
     {
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'status' => ['nullable', 'in:pending,paid,expired,cancelled'],
+        ]);
+
         $query = DB::table('bookings')
             ->leftJoin('users', 'bookings.user_id', '=', 'users.id')
             ->leftJoin('schedules', 'bookings.schedule_id', '=', 'schedules.id')
@@ -37,8 +42,8 @@ class OrderHistoryController extends Controller
             );
 
         // Pencarian kode booking atau nama pengguna.
-        if ($request->filled('search')) {
-            $search = $request->input('search');
+        if (!empty($filters['search'])) {
+            $search = trim($filters['search']);
 
             $query->where(function ($q) use ($search) {
                 $q->where('bookings.booking_code', 'like', "%{$search}%")
@@ -48,8 +53,8 @@ class OrderHistoryController extends Controller
         }
 
         // Filter berdasarkan status booking.
-        if ($request->filled('status')) {
-            $query->where('bookings.status', $request->input('status'));
+        if (!empty($filters['status'])) {
+            $query->where('bookings.status', $filters['status']);
         }
 
         $orders = $query
@@ -57,19 +62,24 @@ class OrderHistoryController extends Controller
             ->paginate(10)
             ->withQueryString();
 
-        $totalOrders = DB::table('bookings')->count();
+        $totalOrders = DB::table('bookings')
+            ->distinct('booking_code')
+            ->count('booking_code');
 
         $paidOrders = DB::table('bookings')
             ->where('status', 'paid')
-            ->count();
+            ->distinct('booking_code')
+            ->count('booking_code');
 
         $pendingOrders = DB::table('bookings')
             ->where('status', 'pending')
-            ->count();
+            ->distinct('booking_code')
+            ->count('booking_code');
 
         $expiredOrders = DB::table('bookings')
             ->where('status', 'expired')
-            ->count();
+            ->distinct('booking_code')
+            ->count('booking_code');
 
         return view('admin.orders', compact(
             'orders',

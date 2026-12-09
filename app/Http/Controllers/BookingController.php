@@ -88,7 +88,7 @@ class BookingController extends Controller
     {
         $data = $request->validate([
             'schedule_id' => ['required', 'integer', 'exists:schedules,id'],
-            'seats' => ['required', 'string'],
+            'seats' => ['required', 'string', 'max:29'],
             'passengers' => ['required', 'array'],
             'passengers.*.name' => ['required', 'string', 'max:100'],
             'passengers.*.id_number' => ['nullable', 'string', 'max:30'],

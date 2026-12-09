@@ -7,6 +7,7 @@ use App\Models\Schedule;
 use App\Models\Seat;
 use App\Models\Booking;
 use App\Models\Payment;
+use App\Models\Ticket;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -81,7 +82,13 @@ class OrderTest extends TestCase
     {
         $user = User::factory()->create();
 
-        $this->createBooking($user, 'DETAILTEST01');
+        $booking = $this->createBooking($user, 'DETAILTEST01');
+
+        Ticket::create([
+            'booking_id' => $booking->id,
+            'ticket_code' => 'TICKETDETAIL01',
+            'issued_at' => now(),
+        ]);
 
         $this->actingAs($user)
             ->get(route('orders.show', 'DETAILTEST01'))

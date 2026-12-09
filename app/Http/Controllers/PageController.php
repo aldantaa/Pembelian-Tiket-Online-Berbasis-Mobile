@@ -158,12 +158,6 @@ class PageController extends Controller
         return redirect()->route('orders.index');
     }
 
-
-    public function showTicket($id)
-    {
-        return view('tickets.show', compact('id'));
-    }
-
     public function profile()
     {
         $user = Auth::user();

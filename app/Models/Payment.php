@@ -75,7 +75,7 @@ class Payment extends Model
             // Pastikan seluruh booking masih dalam masa pembayaran.
             if ($bookings->contains(
                 fn ($booking) => $booking->expires_at === null ||
-                    $booking->expires_at->isPast()
+                    $booking->expires_at->lte(now())
             )) {
                 return;
             }

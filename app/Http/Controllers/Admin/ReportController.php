@@ -22,7 +22,9 @@ public function dashboard(Request $request)
 
         // Ringkasan dashboard
         $totalUsers = DB::table('users')->count();
-        $totalBookings = DB::table('bookings')->count();
+        $totalBookings = DB::table('bookings')
+            ->distinct('booking_code')
+            ->count('booking_code');
 
         $totalRevenue = DB::table('payments')
             ->where('status', 'success')
@@ -91,6 +93,7 @@ public function dashboard(Request $request)
         // Kelompokkan booking berdasarkan kode pesanan.
         // Satu kode booking bisa memiliki beberapa kursi.
         $bookingGroups = DB::table('bookings')
+            ->where('status', 'paid')
             ->select(
                 'booking_code',
                 'schedule_id',
@@ -141,62 +144,4 @@ public function dashboard(Request $request)
         ));
     }
 
-
-    public function export()
-    {
-        $payments = DB::table('payments')
-            ->join(
-                'bookings',
-                'payments.booking_code',
-                '=',
-                'bookings.booking_code'
-            )
-            ->join(
-                'schedules',
-                'bookings.schedule_id',
-                '=',
-                'schedules.id'
-            )
-            ->where('payments.status', 'paid')
-            ->select(
-                'payments.booking_code',
-                'payments.amount',
-                'payments.paid_at',
-                'schedules.kota_asal',
-                'schedules.kota_tujuan'
-            )
-            ->orderByDesc('payments.paid_at')
-            ->get();
-
-        $filename = 'laporan-pendapatan-' . now()->format('Ymd-His') . '.csv';
-
-        return response()->streamDownload(function () use ($payments) {
-            $output = fopen('php://output', 'w');
-
-            fwrite($output, "\xEF\xBB\xBF");
-
-            fputcsv($output, [
-                'Kode Booking',
-                'Asal',
-                'Tujuan',
-                'Jumlah Pembayaran',
-                'Tanggal Pembayaran',
-            ], ';');
-
-            foreach ($payments as $payment) {
-                fputcsv($output, [
-                    $payment->booking_code,
-                    $payment->kota_asal,
-                    $payment->kota_tujuan,
-                    $payment->amount,
-                    $payment->paid_at,
-                ], ';');
-            }
-
-            fclose($output);
-        }, $filename, [
-            'Content-Type' => 'text/csv; charset=UTF-8',
-        ]);
-    }
 }
-

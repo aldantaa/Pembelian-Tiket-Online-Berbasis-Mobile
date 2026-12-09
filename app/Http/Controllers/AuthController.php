@@ -8,7 +8,6 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use App\Models\User;
-use Illuminate\Validation\Rule;
 
 class AuthController extends Controller
 {
@@ -96,13 +95,15 @@ class AuthController extends Controller
             'password' => ['required', 'string', 'min:8', 'confirmed'],
         ]);
 
-        User::create([
+        $user = new User([
             'name' => $validatedData['name'],
             'email' => $validatedData['email'],
             'phone' => $validatedData['phone'],
             'password' => Hash::make($validatedData['password']),
-            'role' => 'user',
         ]);
+
+        $user->role = 'user';
+        $user->save();
 
         return redirect('/login')
             ->with('success', 'Registrasi berhasil! Silakan masuk.');

@@ -270,15 +270,15 @@ class UserTransactionController extends Controller
 
 public function export()
 {
-    // Satu booking_code diasumsikan hanya memiliki satu jadwal.
-    // MIN(schedule_id) memastikan hasil tetap satu baris
-    // untuk setiap kode booking.
+    // Satu kode booking hanya boleh memiliki satu jadwal.
+    // Pengelompokan mencegah duplikasi baris transaksi.
     $bookingGroups = DB::table('bookings')
+        ->where('status', 'paid')
         ->select(
             'booking_code',
-            DB::raw('MIN(schedule_id) as schedule_id')
+            'schedule_id'
         )
-        ->groupBy('booking_code');
+        ->groupBy('booking_code', 'schedule_id');
 
     $payments = DB::table('payments')
         ->joinSub(
@@ -313,6 +313,15 @@ public function export()
 
     return response()->streamDownload(function () use ($payments) {
         $output = fopen('php://output', 'w');
+        $safeText = static function ($value): string {
+            $value = (string) $value;
+
+            if (preg_match('/^[\x00-\x20]*[=+\-@]/', $value)) {
+                return "'" . $value;
+            }
+
+            return $value;
+        };
 
         // BOM agar karakter UTF-8 terbaca dengan baik di Excel.
         fwrite($output, "\xEF\xBB\xBF");
@@ -327,12 +336,12 @@ public function export()
 
         foreach ($payments as $payment) {
             fputcsv($output, [
-                $payment->booking_code,
-                $payment->kota_asal,
-                $payment->kota_tujuan,
+                $safeText($payment->booking_code),
+                $safeText($payment->kota_asal),
+                $safeText($payment->kota_tujuan),
                 $payment->amount,
                 $payment->paid_at,
-            ], ';');
+            ], ';', '"', '');
         }
 
         fclose($output);

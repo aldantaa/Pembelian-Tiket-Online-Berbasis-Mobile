@@ -1,4 +1,11 @@
-<form method="POST" action="{{ $action }}" onsubmit="return confirm('{{ $confirm ?? 'Hapus data ini?' }}')">
-    @csrf @method('DELETE')
-    <button class="btn btn--sm btn--danger">Hapus</button>
+<form method="POST"
+      action="{{ $action }}"
+      data-confirm="{{ $confirm ?? 'Hapus data ini?' }}"
+      onsubmit="return confirm(this.dataset.confirm)">
+    @csrf
+    @method('DELETE')
+
+    <button type="submit" class="btn btn--sm btn--danger">
+        Hapus
+    </button>
 </form>
