@@ -101,7 +101,16 @@ public function show(Request $request, string $booking_code)
         ->orderBy('id')
         ->get();
 
-    abort_if($bookings->isEmpty(), 404);
+        abort_if($bookings->isEmpty(), 404);
+
+        abort_unless(
+            $bookings->every(
+                fn ($booking) =>
+                    $booking->status === 'paid'
+                    && $booking->ticket !== null
+            ),
+            404
+        );
 
     $first = $bookings->first();
     $schedule = $first->schedule;

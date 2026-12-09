@@ -9,18 +9,18 @@ return new class extends Migration
     /**
      * Run the migrations.
      */
-    public function up()
-{
-    Schema::create('bookings', function (Blueprint $table) {
-        $table->id();
-        // Relasi ke tabel users, schedules, dan seats
-        $table->foreignId('user_id')->constrained('users')->onDelete('cascade');
-        $table->foreignId('schedule_id')->constrained('schedules')->onDelete('cascade');
-        $table->foreignId('seat_id')->constrained('seats')->onDelete('cascade');
-        $table->string('status')->default('pending'); // Contoh status: pending, paid, cancelled
-        $table->timestamps();
-    });
-}
+    public function up(): void
+    {
+        Schema::create('bookings', function (Blueprint $table) {
+            $table->id();
+            // Relasi ke tabel users, schedules, dan seats
+            $table->foreignId('user_id')->constrained('users')->onDelete('cascade');
+            $table->foreignId('schedule_id')->constrained('schedules')->onDelete('cascade');
+            $table->foreignId('seat_id')->constrained('seats')->onDelete('cascade');
+            $table->string('status')->default('pending');
+            $table->timestamps();
+        });
+    }
 
     /**
      * Reverse the migrations.

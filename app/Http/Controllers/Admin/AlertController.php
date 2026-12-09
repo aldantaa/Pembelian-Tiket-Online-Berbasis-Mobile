@@ -12,8 +12,12 @@ class AlertController extends Controller
      * Menampilkan peringatan dan notifikasi transaksi.
      */
     public function index(Request $request)
-    {
-        $query = DB::table('bookings')
+        {
+            $filters = $request->validate([
+                'type' => ['nullable', 'in:pending,expired,paid'],
+            ]);
+
+            $query = DB::table('bookings')
             ->leftJoin('users', 'bookings.user_id', '=', 'users.id')
             ->leftJoin('schedules', 'bookings.schedule_id', '=', 'schedules.id')
             ->select(
@@ -31,12 +35,8 @@ class AlertController extends Controller
             );
 
         // Filter kategori peringatan.
-        if ($request->filled('type')) {
-            $type = $request->input('type');
-
-            if (in_array($type, ['pending', 'expired', 'paid'], true)) {
-                $query->where('bookings.status', $type);
-            }
+        if (!empty($filters['type'])) {
+            $query->where('bookings.status', $filters['type']);
         } else {
             // Secara default tampilkan transaksi yang perlu diperhatikan.
             $query->whereIn('bookings.status', [

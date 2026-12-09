@@ -81,7 +81,7 @@ class PaymentController extends Controller
                 fn ($booking) =>
                     $booking->status !== 'pending'
                     || $booking->expires_at === null
-                    || $booking->expires_at->isPast()
+                    || $booking->expires_at->lte(now())
             );
 
             if ($invalidBooking) {
@@ -186,74 +186,78 @@ class PaymentController extends Controller
 
     // KF-07: Callback payment gateway
 
-public function callback(Request $request)
-{
-    $token = (string) config('services.payment.callback_token');
 
-    abort_unless(
-        $token !== '' && hash_equals(
-            $token,
-            (string) $request->header('X-Callback-Token')
-        ),
-        403
-    );
+    public function callback(Request $request)
+    {
+        $token = (string) config('services.payment.callback_token');
 
-    $data = $request->validate([
-        'reference' => ['required', 'string'],
-        'status' => [
-            'required',
-            Rule::in(['success', 'failed', 'expired']),
-        ],
-        'amount' => ['required', 'integer', 'min:1'],
-    ]);
-
-    // Selesaikan booking yang sudah melewati batas pembayaran.
-    Booking::releaseExpired();
-
-    $payment = Payment::where('reference', $data['reference'])
-        ->firstOrFail();
-
-    // Cocokkan nominal callback, nominal payment, dan total booking.
-    $bookingAmount = (int) Booking::where(
-        'booking_code',
-        $payment->booking_code
-    )->sum('price');
-
-    abort_unless(
-        $bookingAmount > 0
-            && (int) $data['amount'] === (int) $payment->amount
-            && (int) $data['amount'] === $bookingAmount,
-        422,
-        'Nominal pembayaran tidak sesuai.'
-    );
-
-    // Callback berulang dengan status sama tetap dianggap idempotent.
-    if ($payment->status !== 'pending') {
         abort_unless(
-            $payment->status === $data['status'],
-            409,
-            'Status pembayaran sudah berubah dan tidak dapat diproses ulang.'
+            $token !== '' && hash_equals(
+                $token,
+                (string) $request->header('X-Callback-Token')
+            ),
+            403
         );
 
-        return response()->json(['message' => 'OK']);
-    }
+        $data = $request->validate([
+            'reference' => ['required', 'string'],
+            'status' => [
+                'required',
+                Rule::in(['success', 'failed', 'expired']),
+            ],
+            'amount' => ['required', 'integer', 'min:1'],
+        ]);
 
-        if ($data['status'] === 'success') {
-            $payment->markAsPaid();
-        } else {
-            $payment->markAsFailed($data['status']);
-        }
+        Booking::releaseExpired();
 
-        $payment->refresh();
+        $processed = DB::transaction(function () use ($data) {
+            $payment = Payment::where('reference', $data['reference'])
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $bookingAmount = (int) Booking::where(
+                'booking_code',
+                $payment->booking_code
+            )->sum('price');
+
+            abort_unless(
+                $bookingAmount > 0
+                    && (int) $data['amount'] === (int) $payment->amount
+                    && (int) $data['amount'] === $bookingAmount,
+                422,
+                'Nominal pembayaran tidak sesuai.'
+            );
+
+            if ($payment->status !== 'pending') {
+                abort_unless(
+                    $payment->status === $data['status'],
+                    409,
+                    'Status pembayaran sudah berubah dan tidak dapat diproses ulang.'
+                );
+
+                return true;
+            }
+
+            if ($data['status'] === 'success') {
+                $payment->markAsPaid();
+            } else {
+                $payment->markAsFailed($data['status']);
+            }
+
+            $payment->refresh();
+
+            return $payment->status === $data['status'];
+        });
 
         abort_unless(
-            $payment->status === $data['status'],
+            $processed,
             409,
             'Status pembayaran tidak dapat diproses karena pesanan sudah tidak aktif.'
         );
 
         return response()->json(['message' => 'OK']);
-}
+    }
+
 
     // KF-07: Simulasi pembayaran khusus local
     public function simulate(string $booking_code)

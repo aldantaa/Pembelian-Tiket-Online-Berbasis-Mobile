@@ -54,10 +54,8 @@ return new class extends Migration
 
     public function down(): void
     {
-        // Kolom jadwal sengaja tidak dihapus untuk melindungi data lama.
         if (Schema::hasColumn('users', 'role')) {
             Schema::table('users', function (Blueprint $table) {
-                $table->dropIndex(['role']);
                 $table->dropColumn('role');
             });
         }

@@ -54,7 +54,7 @@ class Booking extends Model
     // Booking pending yang melewati batas waktu akan kedaluwarsa.
 
     public static function releaseExpired(): void
-        {
+    {
         // Cari kode pesanan yang memiliki booking kedaluwarsa.
         $bookingCodes = static::where('status', 'pending')
             ->whereNotNull('expires_at')

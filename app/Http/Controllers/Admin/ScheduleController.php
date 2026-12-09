@@ -8,7 +8,6 @@ use App\Models\Alert;
 use App\Models\AuditLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 
@@ -53,10 +52,6 @@ class ScheduleController extends Controller
                 'arrive' => $row->waktu_tiba,
                 'price' => $row->harga,
             ];
-
-            $buses = Bus::where('status', 'aktif')
-            ->orderBy('nama_bus')
-            ->get();
         }
 
         return view('admin.schedules', compact('schedules', 'editing'));
@@ -69,39 +64,36 @@ class ScheduleController extends Controller
     {
         return [
             'bus' => ['required', 'string', 'max:100'],
-            'from' => ['required', 'string', 'max:255'],
-            'to' => ['required', 'string', 'max:255', 'different:from'],
+            'from' => ['required', 'string', 'max:100'],
+            'to' => ['required', 'string', 'max:100', 'different:from'],
             'depart' => ['required', 'date'],
             'arrive' => ['required', 'date', 'after:depart'],
-            'price' => ['required', 'numeric', 'min:0'],
+            'price' => ['required', 'integer', 'min:0'],
         ];
     }
 
-    /**
- * Mengambil bus yang sudah ada atau membuat bus baru.
- */
-private function resolveBus(string $namaBus): Bus
-{
-    $namaBus = trim($namaBus);
+    private function resolveBus(string $namaBus): Bus
+    {
+        $namaBus = trim($namaBus);
 
-    $bus = Bus::where('nama_bus', $namaBus)->first();
+        $bus = Bus::where('nama_bus', $namaBus)->first();
 
-    if ($bus) {
-        if ($bus->status !== 'aktif') {
-            throw ValidationException::withMessages([
-                'bus' => 'Bus tersebut tidak aktif.',
-            ]);
+        if ($bus) {
+            if ($bus->status !== 'aktif') {
+                throw ValidationException::withMessages([
+                    'bus' => 'Bus tersebut tidak aktif.',
+                ]);
+            }
+
+            return $bus;
         }
 
-        return $bus;
+        return Bus::create([
+            'nama_bus' => $namaBus,
+            'kapasitas' => 40,
+            'status' => 'aktif',
+        ]);
     }
-
-    return Bus::create([
-        'nama_bus' => $namaBus,
-        'kapasitas' => 40,
-        'status' => 'aktif',
-    ]);
-}
 
     /**
      * Membuat daftar 40 kursi.
@@ -178,10 +170,11 @@ private function resolveBus(string $namaBus): Bus
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
+            $this->generateSeats($scheduleId);
 
             $schedule = DB::table('schedules')
-    ->where('id', $scheduleId)
-    ->first();
+                ->where('id', $scheduleId)
+                ->first();
 
             AuditLog::record(
                 'schedule.created',
@@ -208,15 +201,16 @@ private function resolveBus(string $namaBus): Bus
         $validated = $request->validate($this->scheduleRules());
 
         DB::transaction(function () use ($validated, $id) {
-        $bus = $this->resolveBus($validated['bus']);
             $oldSchedule = DB::table('schedules')
                 ->where('id', $id)
                 ->lockForUpdate()
                 ->first();
 
             abort_if(!$oldSchedule, 404, 'Jadwal tidak ditemukan.');
+
+            $bus = $this->resolveBus($validated['bus']);
+
             $oldValues = $this->scheduleSnapshot($oldSchedule);
-            // Bandingkan data jadwal lama dan baru.
             $changes = [];
 
             $fields = [
@@ -289,8 +283,8 @@ private function resolveBus(string $namaBus): Bus
                     'updated_at' => now(),
                 ]);
                 $newSchedule = DB::table('schedules')
-                ->where('id', $id)
-                ->first();
+                    ->where('id', $id)
+                    ->first();
 
             $newValues = $this->scheduleSnapshot($newSchedule);
 

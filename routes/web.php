@@ -53,7 +53,7 @@ Route::post('/reset-password', [
 
 Route::get('/register', [PageController::class, 'register'])->name('register');
 Route::post('/register', [AuthController::class, 'register'])->name('register.post');
-Route::post('/logout', [PageController::class, 'logout'])->name('logout');
+
 
 
 /*
@@ -206,11 +206,14 @@ Route::middleware('auth')->group(function () {
     Route::post('/profile', [PageController::class, 'updateProfile'])
     ->name('profile.update');
 
+    Route::post('/logout', [PageController::class, 'logout'])
+    ->name('logout');
+
     Route::get('/tickets', [PageController::class, 'tickets'])
         ->name('tickets.index');
 
-    Route::get('/tickets/{id}', [PageController::class, 'showTicket'])
-        ->name('tickets.show');
+    Route::get('/tickets/{booking_code}', [OrderController::class, 'show'])
+    ->name('tickets.show');
 
     // Notifikasi pengguna
     Route::get('/alerts', [UserAlertController::class, 'index'])

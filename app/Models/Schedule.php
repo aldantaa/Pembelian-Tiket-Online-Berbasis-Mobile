@@ -4,23 +4,24 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Schedule extends Model
 {
     protected $fillable = [
-    'bus_id',
-    'nama_bus',
-    'kota_asal',
-    'kota_tujuan',
-    'waktu_keberangkatan',
-    'waktu_tiba',
-    'harga',
-    'kapasitas',
-    'kursi_tersedia',
-    'fasilitas',
+        'bus_id',
+        'nama_bus',
+        'kota_asal',
+        'kota_tujuan',
+        'waktu_keberangkatan',
+        'waktu_tiba',
+        'harga',
+        'kapasitas',
+        'kursi_tersedia',
+        'fasilitas',
     ];
 
-    public function bus()
+    public function bus(): BelongsTo
     {
         return $this->belongsTo(Bus::class);
     }

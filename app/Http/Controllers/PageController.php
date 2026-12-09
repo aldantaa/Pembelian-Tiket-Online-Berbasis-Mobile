@@ -66,31 +66,39 @@ class PageController extends Controller
     // =====================================================
 
 
-public function showSchedules(Request $request)
-{
+
+    public function showSchedules(Request $request)
+    {
+    // Validasi input pencarian jadwal.
+    $filters = $request->validate([
+        'from' => ['nullable', 'string', 'max:100'],
+        'to' => ['nullable', 'string', 'max:100'],
+        'date' => ['nullable', 'date_format:Y-m-d'],
+    ]);
+
     $query = Schedule::query();
 
-    // Filter berdasarkan kota asal jika diisi
-    if ($request->filled('from')) {
+    // Filter kota asal dengan parameter binding.
+    if (!empty($filters['from'])) {
         $query->whereRaw(
             'LOWER(kota_asal) LIKE ?',
-            ['%' . strtolower(trim($request->from)) . '%']
+            ['%' . mb_strtolower(trim($filters['from'])) . '%']
         );
     }
 
-    // Filter berdasarkan kota tujuan jika diisi
-    if ($request->filled('to')) {
+    // Filter kota tujuan dengan parameter binding.
+    if (!empty($filters['to'])) {
         $query->whereRaw(
             'LOWER(kota_tujuan) LIKE ?',
-            ['%' . strtolower(trim($request->to)) . '%']
+            ['%' . mb_strtolower(trim($filters['to'])) . '%']
         );
     }
 
-    // Filter berdasarkan tanggal jika diisi
-    if ($request->filled('date')) {
+    // Filter tanggal keberangkatan.
+    if (!empty($filters['date'])) {
         $query->whereDate(
             'waktu_keberangkatan',
-            $request->date
+            $filters['date']
         );
     }
 
@@ -100,6 +108,7 @@ public function showSchedules(Request $request)
 
     return view('booking.schedules', compact('schedules'));
 }
+
 
 
     public function showSeatsBySchedule($schedule_id)
@@ -147,12 +156,6 @@ public function showSchedules(Request $request)
     public function tickets()
     {
         return redirect()->route('orders.index');
-    }
-
-
-    public function showTicket($id)
-    {
-        return view('tickets.show', compact('id'));
     }
 
     public function profile()
